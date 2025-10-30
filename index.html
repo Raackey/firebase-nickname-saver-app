@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Firebase Nickname Saver</title>
+    <title>Firebase Nickname Saver & Chat</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
@@ -11,12 +11,20 @@
             font-family: 'Inter', sans-serif;
             background-color: #f7f9fc;
         }
+        /* Custom scrollbar for message list */
+        #messages-container::-webkit-scrollbar {
+            width: 6px;
+        }
+        #messages-container::-webkit-scrollbar-thumb {
+            background-color: #ccc;
+            border-radius: 3px;
+        }
     </style>
 </head>
 <body class="p-8">
 
     <div id="app" class="max-w-xl mx-auto bg-white p-6 md:p-10 rounded-xl shadow-2xl">
-        <h1 class="text-3xl font-bold text-gray-800 mb-6 border-b pb-3">Firebase Setup and Data Saver</h1>
+        <h1 class="text-3xl font-bold text-gray-800 mb-6 border-b pb-3">Firebase Setup and Real-Time Chat</h1>
         
         <!-- Status Box -->
         <div class="mb-6">
@@ -32,7 +40,7 @@
 
         <!-- Nickname Saver Section -->
         <div class="mt-8 pt-6 border-t border-gray-200">
-            <h2 class="text-2xl font-semibold text-gray-700 mb-4">Personal Profile Settings (Firestore Demo)</h2>
+            <h2 class="text-2xl font-semibold text-gray-700 mb-4">Personal Profile Settings (Private Data)</h2>
             
             <div class="mb-4">
                 <label for="nickname-input" class="block text-sm font-medium text-gray-700 mb-1">Your Nickname</label>
@@ -52,26 +60,54 @@
                 Awaiting connection...
             </p>
         </div>
+
+        <!-- Public Message Board Section -->
+        <div class="mt-8 pt-6 border-t border-gray-200">
+            <h2 class="text-2xl font-semibold text-gray-700 mb-4">Public Message Board (Collaborative Data)</h2>
+            
+            <div class="mb-4 flex gap-2">
+                <input type="text" id="message-input" placeholder="Type a public message..." 
+                       class="flex-grow px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 transition shadow-sm"
+                       disabled>
+                <button id="send-message-btn" class="py-2 px-4 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition duration-150 shadow-lg disabled:opacity-50" disabled>
+                    Send
+                </button>
+            </div>
+
+            <div id="messages-container" class="h-64 overflow-y-auto p-3 bg-gray-50 border border-gray-200 rounded-lg space-y-3">
+                <p class="text-gray-500 text-center text-sm">Messages will appear here in real-time.</p>
+            </div>
+        </div>
     </div>
 
     <script type="module">
-        // Firebase ಮಾಡ್ಯೂಲ್‌ಗಳನ್ನು ಆಮದು ಮಾಡಿ
+        // Firebase modules
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        // Import Firestore functions needed for saving and listening to data
-        import { getFirestore, doc, setDoc, onSnapshot, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, setDoc, onSnapshot, setLogLevel, collection, addDoc, query, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         // Global variables
         let app;
         let db;
         let auth;
         let userId = 'Unavailable';
-        let isAuthReady = false; // Flag to ensure data ops only run after auth completes
+        let isAuthReady = false; 
+        let userNickname = 'Guest'; 
         
-        // Canvas provided variables
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        // Canvas provided variables (with fallback for external hosting like GitHub Pages)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'github-pages-app';
         const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // IMPORTANT FIX: Provide a dummy config for GitHub Pages so initializeApp doesn't fail.
+        let firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {
+            apiKey: "AIzaSy_FAKE_KEY",
+            authDomain: "fake-project-123.firebaseapp.com",
+            projectId: "fake-project-123",
+            storageBucket: "fake-project-123.appspot.com",
+            messagingSenderId: "123456789012",
+            appId: "1:123456789012:web:1234567890abcdef"
+        };
+
 
         // DOM Elements
         const statusBox = document.getElementById('status-box');
@@ -80,17 +116,30 @@
         const nicknameInput = document.getElementById('nickname-input');
         const saveNicknameBtn = document.getElementById('save-nickname-btn');
         const currentNicknameP = document.getElementById('current-nickname');
+        const messageInput = document.getElementById('message-input');
+        const sendMessageBtn = document.getElementById('send-message-btn');
+        const messagesContainer = document.getElementById('messages-container');
 
-        // --- FIRESTORE HELPER FUNCTIONS ---
+
+        // --- FIRESTORE PATH FUNCTIONS ---
 
         /**
-         * Gets the Firestore document reference for the user's private settings.
+         * Gets the Firestore document reference for the user's private settings (Nickname).
          * Path: /artifacts/{appId}/users/{userId}/settings/user_profile
          */
         function getSettingsDocRef(uid) {
-            // Private data path structure is mandatory: /artifacts/{appId}/users/{userId}/{your_collection_name}/{documentId}
             return doc(db, 'artifacts', appId, 'users', uid, 'settings', 'user_profile');
         }
+        
+        /**
+         * Gets the Firestore collection reference for public messages.
+         * Path: /artifacts/{appId}/public/data/messages
+         */
+        function getMessagesCollectionRef() {
+            return collection(db, 'artifacts', appId, 'public', 'data', 'messages');
+        }
+
+        // --- PRIVATE DATA (NICKNAME) FUNCTIONS ---
 
         /**
          * Saves the nickname to Firestore.
@@ -101,25 +150,21 @@
             const nickname = nicknameInput.value.trim();
             if (!nickname) {
                 console.error("Nickname cannot be empty.");
-                // Use custom UI instead of alert()
                 statusBox.textContent = "Error: Nickname cannot be empty.";
-                statusBox.classList.remove('bg-green-200', 'text-green-800');
+                statusBox.classList.remove('bg-green-200', 'text-green-800', 'bg-red-200', 'text-red-800');
                 statusBox.classList.add('bg-red-200', 'text-red-800');
                 return;
             }
 
             try {
-                // setDoc will create the document if it doesn't exist, or overwrite the fields if it does.
                 await setDoc(getSettingsDocRef(userId), {
                     nickname: nickname,
                     updatedAt: new Date().toISOString()
                 });
-                console.log("Nickname saved successfully!");
-                // onSnapshot will automatically update the UI, so no need to update status here
             } catch (error) {
                 console.error("Error saving nickname:", error);
                 statusBox.textContent = `Save Error: ${error.message}`;
-                statusBox.classList.remove('bg-green-200', 'text-green-800');
+                statusBox.classList.remove('bg-green-200', 'text-green-800', 'bg-red-200', 'text-red-800');
                 statusBox.classList.add('bg-red-200', 'text-red-800');
             }
         }
@@ -127,22 +172,27 @@
         /**
          * Sets up the real-time listener for the user's profile document.
          */
-        function setupFirestoreListener(uid) {
-            console.log(`Setting up Firestore listener for UID: ${uid}`);
-
-            // onSnapshot provides real-time updates whenever the document changes.
+        function setupProfileListener(uid) {
             onSnapshot(getSettingsDocRef(uid), (docSnapshot) => {
                 if (docSnapshot.exists()) {
                     const data = docSnapshot.data();
-                    const nickname = data.nickname || 'Not Set';
-                    currentNicknameP.textContent = nickname;
+                    userNickname = data.nickname || 'Anonymous User';
+                    currentNicknameP.textContent = userNickname;
                     nicknameInput.value = data.nickname || ''; // Pre-fill input
-                    console.log("Profile data loaded/updated:", data);
+                    
+                    // Enable chat inputs only if nickname is set
+                    messageInput.disabled = !data.nickname;
+                    sendMessageBtn.disabled = !data.nickname;
+                    messageInput.placeholder = data.nickname ? "Type a public message..." : "Set your nickname to chat!";
+
                 } else {
-                    // Document doesn't exist yet, show default state
                     currentNicknameP.textContent = 'Not Set (Save a nickname above)';
+                    userNickname = 'Guest';
                     nicknameInput.value = '';
-                    console.log("Profile document does not exist, using default state.");
+                    // Disable chat inputs if profile document doesn't exist
+                    messageInput.disabled = true;
+                    sendMessageBtn.disabled = true;
+                    messageInput.placeholder = "Set your nickname to chat!";
                 }
             }, (error) => {
                 console.error("Error listening to profile document:", error);
@@ -150,59 +200,190 @@
             });
         }
         
+        // --- PUBLIC DATA (MESSAGE BOARD) FUNCTIONS ---
+
+        /**
+         * Sends a new public message to the Firestore collection.
+         */
+        async function sendMessage() {
+            if (!isAuthReady || !db || messageInput.disabled) return;
+
+            const messageText = messageInput.value.trim();
+            if (!messageText) return; 
+
+            sendMessageBtn.disabled = true; 
+            messageInput.disabled = true;
+            
+            try {
+                await addDoc(getMessagesCollectionRef(), {
+                    userId: userId,
+                    nickname: userNickname, 
+                    text: messageText,
+                    timestamp: Date.now()
+                });
+                
+                messageInput.value = ''; 
+                messageInput.disabled = false;
+                sendMessageBtn.disabled = false;
+                messageInput.focus();
+            } catch (error) {
+                console.error("Error sending message:", error);
+                statusBox.textContent = `Message Error: ${error.message}`;
+                statusBox.classList.remove('bg-green-200', 'text-green-800', 'bg-red-200', 'text-red-800');
+                statusBox.classList.add('bg-red-200', 'text-red-800');
+                sendMessageBtn.disabled = false;
+                messageInput.disabled = false;
+            }
+        }
+
+        /**
+         * Deletes a message from the public collection.
+         * @param {string} docId The ID of the message document to delete.
+         */
+        window.deleteMessage = async function(docId) {
+            if (!isAuthReady || !db) return;
+            
+            // NOTE: In a real app, security rules would be set to only allow the owner (userId) to delete.
+            // We rely on the UI check, but Firestore rules are the true enforcement.
+            try {
+                const messageDocRef = doc(getMessagesCollectionRef(), docId);
+                await deleteDoc(messageDocRef);
+                // onSnapshot handles the UI update automatically
+            } catch (error) {
+                console.error("Error deleting message:", error);
+                statusBox.textContent = `Delete Error: ${error.message}`;
+                statusBox.classList.remove('bg-green-200', 'text-green-800', 'bg-red-200', 'text-red-800');
+                statusBox.classList.add('bg-red-200', 'text-red-800');
+            }
+        }
+
+        /**
+         * Sets up the real-time listener for the public messages collection.
+         */
+        function setupMessageListener() {
+            const messagesQuery = query(getMessagesCollectionRef());
+
+            onSnapshot(messagesQuery, (querySnapshot) => {
+                const messages = [];
+                querySnapshot.forEach((doc) => {
+                    // Include the document ID for deletion functionality
+                    messages.push({ ...doc.data(), id: doc.id }); 
+                });
+
+                // Client-side sorting by timestamp (oldest first)
+                messages.sort((a, b) => a.timestamp - b.timestamp);
+                
+                // Render messages
+                messagesContainer.innerHTML = ''; 
+                if (messages.length === 0) {
+                    messagesContainer.innerHTML = '<p class="text-gray-500 text-center text-sm">No messages yet. Be the first!</p>';
+                    return;
+                }
+
+                messages.forEach(msg => {
+                    const messageElement = document.createElement('div');
+                    
+                    const isCurrentUser = msg.userId === userId;
+                    
+                    // Use a flex container to align content and delete button
+                    messageElement.className = `p-2 rounded-lg max-w-[90%] shadow-sm flex items-start gap-2 ${
+                        isCurrentUser 
+                            ? 'bg-purple-100 ml-auto flex-row-reverse' // Align content to the right
+                            : 'bg-gray-100 mr-auto'                    // Align content to the left
+                    }`;
+
+                    const date = new Date(msg.timestamp);
+                    const timeString = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    
+                    // Message Content Container
+                    let contentHTML = `
+                        <div class="${isCurrentUser ? 'text-right' : 'text-left'} flex-grow">
+                            <p class="font-bold ${isCurrentUser ? 'text-purple-700' : 'text-gray-700'} text-sm">${isCurrentUser ? userNickname : msg.nickname}</p>
+                            <p class="text-gray-900 break-words">${msg.text}</p>
+                            <span class="text-xs text-gray-500">${timeString}</span>
+                        </div>
+                    `;
+
+                    // Delete Button (Only for current user's messages)
+                    let deleteButtonHTML = '';
+                    if (isCurrentUser) {
+                        // We use an inline function call for simplicity, passing the message ID
+                        deleteButtonHTML = `
+                            <button onclick="deleteMessage('${msg.id}')" 
+                                class="text-red-400 hover:text-red-600 transition duration-150 p-1 rounded-full -mt-1" 
+                                title="Delete your message">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
+                                    <path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 10-2 0v6a1 1 0 102 0V8z" clip-rule="evenodd" />
+                                </svg>
+                            </button>
+                        `;
+                    }
+                    
+                    messageElement.innerHTML = contentHTML + deleteButtonHTML;
+                    messagesContainer.appendChild(messageElement);
+                });
+                
+                // Scroll to bottom
+                messagesContainer.scrollTop = messagesContainer.scrollHeight;
+            }, (error) => {
+                console.error("Error listening to messages collection:", error);
+                messagesContainer.innerHTML = '<p class="text-red-500 text-center text-sm">Error loading messages.</p>';
+            });
+        }
+        
         // --- FIREBASE INITIALIZATION ---
 
         async function initializeFirebase() {
-            if (!firebaseConfig) {
-                console.error("Firebase configuration is unavailable.");
-                statusBox.textContent = "Error: Firebase configuration unavailable.";
+            if (!firebaseConfig.apiKey) {
+                // This means we are running on GitHub Pages (or external host) without the secrets
+                statusBox.textContent = "External Host Mode: Firebase initialized with Mock Config (No Canvas Data).";
                 statusBox.classList.remove('bg-gray-200', 'text-gray-700');
-                statusBox.classList.add('bg-red-200', 'text-red-800');
-                return;
+                statusBox.classList.add('bg-orange-200', 'text-orange-800');
+            } else {
+                statusBox.textContent = "Authentication in progress...";
+                statusBox.classList.remove('bg-gray-200', 'text-gray-700');
+                statusBox.classList.add('bg-yellow-200', 'text-yellow-800');
             }
 
             try {
-                // Initialize Firebase services
                 app = initializeApp(firebaseConfig);
                 db = getFirestore(app);
                 auth = getAuth(app);
                 
-                // Enable detailed Firestore logging for debugging
                 setLogLevel('Debug');
 
-                // Authentication State Listener
                 onAuthStateChanged(auth, async (user) => {
                     if (user) {
                         userId = user.uid;
                         isAuthReady = true;
                         
-                        statusBox.textContent = "Firebase successfully initialized and authenticated!";
-                        statusBox.classList.remove('bg-gray-200', 'text-gray-700', 'bg-yellow-200', 'text-yellow-800');
-                        statusBox.classList.add('bg-green-200', 'text-green-800');
+                        if (firebaseConfig.apiKey) { // Only show green success if using actual config
+                            statusBox.textContent = "Firebase successfully initialized and authenticated!";
+                            statusBox.classList.remove('bg-yellow-200', 'text-yellow-800', 'bg-red-200', 'text-red-800', 'bg-orange-200', 'text-orange-800');
+                            statusBox.classList.add('bg-green-200', 'text-green-800');
+                        }
                         
-                        saveNicknameBtn.disabled = false; // Enable button after auth
+                        saveNicknameBtn.disabled = false;
                         
-                        // Start Firestore data logic ONLY after successful authentication
-                        setupFirestoreListener(userId);
+                        // Start both private and public data listeners
+                        setupProfileListener(userId);
+                        setupMessageListener();
 
                     } else {
-                        // Attempt Sign In
-                        statusBox.textContent = "Authentication in progress...";
-                        statusBox.classList.remove('bg-gray-200', 'text-gray-700');
-                        statusBox.classList.add('bg-yellow-200', 'text-yellow-800');
-
+                        // Attempt to sign in
                         if (initialAuthToken) {
                             await signInWithCustomToken(auth, initialAuthToken);
                         } else {
+                            // If we don't have a token (like on GitHub Pages), sign in anonymously
                             await signInAnonymously(auth);
                         }
                     }
                 });
 
             } catch (error) {
-                console.error("Error during Firebase initialization:", error);
-                statusBox.textContent = `Initialization Error: ${error.message}`;
-                statusBox.classList.remove('bg-green-200', 'text-green-800');
+                console.error("Error during Firebase initialization/auth:", error);
+                statusBox.textContent = `Initialization Error: ${error.message}. Check console for details.`;
+                statusBox.classList.remove('bg-green-200', 'text-green-800', 'bg-yellow-200', 'text-yellow-800', 'bg-orange-200', 'text-orange-800');
                 statusBox.classList.add('bg-red-200', 'text-red-800');
             }
         }
@@ -222,6 +403,12 @@
         });
 
         saveNicknameBtn.addEventListener('click', saveNickname);
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        });
+        sendMessageBtn.addEventListener('click', sendMessage);
     </script>
 </body>
 </html>
